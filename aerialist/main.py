@@ -44,7 +44,7 @@ SIGN_TIPS = {"signature": "Click on the page where the signature goes (or click 
              "text": "Click on the page and type. Ctrl+scroll changes the text size. Click outside the box when done.",
              "stamp": "Click on the page where the stamp goes (or click and drag to the right to size it). "
                       "Ctrl+scroll resizes it before you click."}
-PAGES_TIP = ("Drag pages to re-order. Select pages to rotate, delete or save them as a new PDF. "
+PAGES_TIP = ("Drag pages to re-order. Select pages to rotate, delete or extract them into a new PDF. "
              "Double-click a page for a closer look.")
 
 
@@ -224,7 +224,7 @@ class MainWindow(QMainWindow):
         self.act_delete = act("Delete pages", self._delete, QKeySequence.Delete)
         self.act_move_up = act("Move pages earlier", lambda: self.move_pages(-1), "Ctrl+Up")
         self.act_move_down = act("Move pages later", lambda: self.move_pages(1), "Ctrl+Down")
-        self.act_extract = act("Save selected pages as new PDF…", self.extract_pages)
+        self.act_extract = act("Extract pages…", self.extract_pages, "Ctrl+Shift+P")
         self.act_escape = act("Leave", self._escape, "Esc")
         self.act_settings = act("Settings…", lambda: self.open_settings(), "Ctrl+,")
         self.act_default = act("Make default PDF app…",
@@ -278,6 +278,7 @@ class MainWindow(QMainWindow):
         m.addAction(self.act_password)
         m.addSeparator()
         m.addAction(self.act_combine)
+        m.addAction(self.act_extract)
         m.addAction(self.act_images_to_pdf)
         m.addAction(self.act_resize)
         m.addAction(self.act_prepare)
@@ -418,7 +419,7 @@ class MainWindow(QMainWindow):
         for name, text, tip, a in (("rot_left", "", "Rotate left (Ctrl+Shift+L)", self.act_rot_left),
                                    ("rot_right", "", "Rotate right (Ctrl+Shift+R)", self.act_rot_right),
                                    ("delete", "", "Delete (Del)", self.act_delete),
-                                   ("save_copy", "Save as new PDF", "Save as new PDF",
+                                   ("save_copy", "Extract", "Extract pages into a new PDF (Ctrl+Shift+P)",
                                     self.act_extract)):
             b = pt.add(tool_button(name, text, tip))
             b.clicked.connect(a.trigger)
@@ -1414,21 +1415,79 @@ class MainWindow(QMainWindow):
         self._select(list(range(at, at + added)))
 
     def extract_pages(self):
-        pages = self.selected_pages()
-        path, _ = QFileDialog.getSaveFileName(self, "Save selected pages as", self._start_dir(), "PDF files (*.pdf)")
-        if not path:
+        """Extract pages: chosen pages into a new PDF, opened unsaved or saved straight away, and optionally
+        taken out of this one (undoable)."""
+        from .extract import ExtractDialog, page_text
+        if not self.doc:
             return
+        rows = sorted({i.row() for i in self.thumbs.selectedIndexes()} - {self.thumbs.pages()})
+        preset = rows if (self.mode == "pages" or len(rows) > 1) and rows else [self.view.current_page()]
+        dlg = ExtractDialog(self, len(self.doc), preset, self.settings,
+                            can_remove=self.mode in ("read", "pages"))
+        if not dlg.exec():
+            return
+        pages = dlg.pages
+        src = self.doc
+        if self.mode in self.overlays and self.overlays[self.mode][1].pending():
+            # Things placed but not yet Done go into the new PDF too, without being applied here.
+            src = pymupdf.open("pdf", pdfio.to_bytes(self.doc))
+            try:
+                apply_items(src, self.overlays[self.mode][1].peek())
+            except Exception:
+                pass
         out = pymupdf.open()
-        for i in pages:
-            out.insert_pdf(self.doc, from_page=i, to_page=i)
         try:
-            out.save(path, garbage=3, deflate=True)
+            for i in pages:
+                out.insert_pdf(src, from_page=i, to_page=i)
         except Exception as e:
-            QMessageBox.critical(self, APP_NAME, f"Could not save:\n{e}")
+            QMessageBox.critical(self, APP_NAME, f"Couldn't copy the pages:\n{e}")
             return
+        base = os.path.splitext(os.path.basename(self.path))[0] if self.path else "Untitled"
+        name = f"{base} (page{'s' if len(pages) != 1 else ''} {page_text(pages)}).pdf"
         where = "a new tab" if self._tabs() is not None else "a new window"
-        self.toast.show_message(f"Saved {self._n(pages)} to {os.path.basename(path)} (opened in {where})")
-        self._open_new_window(path)
+        if dlg.save_to_file:
+            path, _ = QFileDialog.getSaveFileName(self, "Save extracted pages as",
+                                                  os.path.join(self._start_dir() or "", name),
+                                                  "PDF files (*.pdf)")
+            if not path:
+                return
+            if not path.lower().endswith(".pdf"):
+                path += ".pdf"
+            if self.path and os.path.normcase(os.path.abspath(path)) == os.path.normcase(os.path.abspath(self.path)):
+                QMessageBox.information(self, APP_NAME, "That's the PDF the pages come from. Choose another name.")
+                return
+            try:
+                out.save(path, garbage=3, deflate=True)
+            except Exception as e:
+                QMessageBox.critical(self, APP_NAME, f"Couldn't save:\n{e}")
+                return
+            message = f"Saved {self._n(pages)} to {os.path.basename(path)} (opened in {where})"
+        else:
+            data = out.tobytes(garbage=3, deflate=True)
+            message = f"Extracted {self._n(pages)} into a new PDF (opened in {where}, not saved yet)"
+        if dlg.remove:
+            keep = [i for i in range(len(self.doc)) if i not in pages]
+            self._edit(lambda doc: doc.select(keep), keep, page=min(pages[0], len(keep) - 1),
+                       message=f"Removed {self._n(pages)} from this PDF (Ctrl+Z puts them back)")
+        self.toast.show_message(message, 5000)
+        if dlg.save_to_file:
+            self._open_new_window(path)
+        else:
+            self._open_new_unsaved(data, name)
+
+    def _open_new_unsaved(self, data, name):
+        """Show a new, unsaved PDF (bytes) in its own window or tab; Save suggests `name`."""
+        host = self._tabs()
+        target = host.new_tab() if host is not None else tabs.new_window().current()
+        target.show_unsaved(data, name)
+
+    def show_unsaved(self, data, name):
+        doc = pymupdf.open("pdf", data)
+        self._work_n += 1
+        work = os.path.join(self.workdir, f"work{self._work_n}.pdf")
+        doc.save(work)
+        self._show(doc, None, render_path=work, dirty=True)
+        self.new_name = name
 
     def _select(self, rows):
         self.thumbs.clearSelection()

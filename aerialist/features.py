@@ -24,6 +24,9 @@ FEATURES = [
      "programs show them too.", "The speech bubble at the top right."),
     ("pages", "Organize & Merge", "Drag pages into order, rotate or delete them, add other PDFs and pictures, "
      "and save chosen pages as a new PDF.", "The Organize & Merge tab, or Merge PDFs on Home."),
+    ("save_copy", "Extract pages", "Pull chosen pages (like 1-3, 7) out into a new PDF in one step, without "
+     "saving a copy first. Choose whether they also come out of the original.",
+     "☰ > Extract pages… (Ctrl+Shift+P), or right-click a page thumbnail."),
     ("edit", "Edit", "Add text, pictures, shapes, drawings, highlighter, white-out, blur, stamps and links, and move "
      "or resize what's already on the page.", "The Edit tab."),
     ("sign", "Fill & Sign", "Fill in forms, and add signatures, initials, the date and text. Save signatures "
