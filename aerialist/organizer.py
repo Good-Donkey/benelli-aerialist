@@ -24,7 +24,8 @@ def pdf_paths(mime, images=False):
 
 class ThumbDelegate(QStyledItemDelegate):
     """One look for every page thumbnail: thin grey edge; grey ring on hover; emerald ring and number
-    for the current page; ring, pale tint and a tick for selected pages in the Pages mode."""
+    for the current page; ring, pale tint and a tick for selected pages in the Pages mode. In the sidebar,
+    pages picked with Ctrl/Shift+click get the ring and pale tint too."""
 
     def __init__(self, grid):
         super().__init__(grid)
@@ -62,11 +63,14 @@ class ThumbDelegate(QStyledItemDelegate):
         selected = bool(option.state & QStyle.State_Selected)
         current = index.row() == self.grid.currentRow()
         hover = bool(option.state & QStyle.State_MouseOver)
-        on = selected if editing else current
-        if on and editing:  # pale halo behind the ring
+        # Sidebar: several pages picked (Ctrl/Shift+click) all show as chosen, not just the current one.
+        multi = not editing and selected and len(self.grid.selectionModel().selectedIndexes()) > 1
+        on = selected if editing else (current or multi)
+        if on and (editing or multi):  # pale halo behind the ring
+            grow = 8 if editing else 3
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(theme.TINT))
-            p.drawRoundedRect(QRectF(page).adjusted(-8, -8, 8, 8), 6, 6)
+            p.drawRoundedRect(QRectF(page).adjusted(-grow, -grow, grow, grow), 6 if editing else 3, 6 if editing else 3)
         p.fillRect(page, Qt.white)
         if pix is not None and not pix.isNull():
             p.drawPixmap(page, pix)
